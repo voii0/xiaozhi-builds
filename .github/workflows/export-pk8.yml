@@ -1,0 +1,29 @@
+name: Export pk8+pem from fixed key
+on:
+  workflow_dispatch:
+jobs:
+  export:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Convert JKS to pk8 + x509.pem
+        env:
+          SIGNING_KEYSTORE_BASE64: ${{ secrets.SIGNING_KEYSTORE_BASE64 }}
+          SIGNING_STORE_PASSWORD: ${{ secrets.SIGNING_STORE_PASSWORD }}
+          SIGNING_KEY_ALIAS: ${{ secrets.SIGNING_KEY_ALIAS }}
+          SIGNING_KEY_PASSWORD: ${{ secrets.SIGNING_KEY_PASSWORD }}
+        run: |
+          echo "$SIGNING_KEYSTORE_BASE64" | base64 -d > /tmp/voii.jks
+          KEYPASS="${SIGNING_KEY_PASSWORD:-$SIGNING_STORE_PASSWORD}"
+          keytool -importkeystore -srckeystore /tmp/voii.jks -srcstoretype JKS -srcstorepass "$SIGNING_STORE_PASSWORD" -srcalias "$SIGNING_KEY_ALIAS" -srckeypass "$KEYPASS" -destkeystore /tmp/voii.p12 -deststoretype PKCS12 -deststorepass "$SIGNING_STORE_PASSWORD" -destkeypass "$KEYPASS" -noprompt
+          mkdir -p out
+          openssl pkcs12 -in /tmp/voii.p12 -passin "pass:$SIGNING_STORE_PASSWORD" -nocerts -nodes -out /tmp/key.pem
+          openssl pkcs8 -topk8 -nocrypt -in /tmp/key.pem -outform DER -out out/voii.pk8
+          openssl pkcs12 -in /tmp/voii.p12 -passin "pass:$SIGNING_STORE_PASSWORD" -clcerts -nokeys -out out/voii.x509.pem
+          openssl x509 -in out/voii.x509.pem -noout -fingerprint -sha256
+          ls -l out
+      - name: Upload pk8+pem
+        uses: actions/upload-artifact@v4
+        with:
+          name: voii-pk8-pem
+          path: out/*
+          compression-level: 0
