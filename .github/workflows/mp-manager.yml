@@ -1,0 +1,57 @@
+name: Build MP-Manager (zh, full+lite)
+on:
+  workflow_dispatch:
+    inputs:
+      flavor:
+        description: full or lite
+        default: full
+        type: choice
+        options: [full, lite]
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Clone upstream
+        run: git clone --depth 1 https://github.com/AbdurazaaqMohammed/MP-Manager.git src
+      - name: Patch Chinese + targetSdk 34
+        working-directory: src
+        run: |
+          mkdir -p app/src/main/res/values-zh-rCN
+          cp translations/zh-rCN/*.xml app/src/main/res/values-zh-rCN/
+          sed -i "s/resourceConfigurations += \['en'\]/resourceConfigurations += ['en', 'zh-rCN']/" app/build.gradle
+          sed -i 's/targetSdk 37/targetSdk 34/' app/build.gradle
+          grep -n "targetSdk\|resourceConfigurations" app/build.gradle | head
+      - name: Set up Java 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+      - name: Build
+        working-directory: src
+        run: |
+          chmod +x gradlew
+          if [ "${{ inputs.flavor }}" = "lite" ]; then TASK=assembleLiteRelease; else TASK=assembleFullRelease; fi
+          ./gradlew $TASK -x lint
+      - name: Sign with debug key and rename
+        run: |
+          APK=$(find src/app/build/outputs/apk -name '*.apk' | head -1)
+          echo "built: $APK"
+          BT=$(ls -d $ANDROID_HOME/build-tools/* | sort -V | tail -1)
+          if ! $BT/apksigner verify "$APK" 2>/dev/null; then
+            keytool -genkeypair -keystore /tmp/debug.keystore -storepass android -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 3650 -dname "CN=Android Debug,O=Android,C=US"
+            $BT/zipalign -f 4 "$APK" /tmp/aligned.apk
+            $BT/apksigner sign --ks /tmp/debug.keystore --ks-pass pass:android --key-pass pass:android --out /tmp/signed.apk /tmp/aligned.apk
+            APK=/tmp/signed.apk
+          fi
+          $BT/apksigner verify "$APK" && echo SIGN-OK
+          mkdir -p out
+          cp "$APK" "out/MP-Manager-${{ inputs.flavor }}-v1.1.5-zh.apk"
+          ls -lh out
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: MP-Manager-${{ inputs.flavor }}-zh
+          path: out/*.apk
+          compression-level: 0
