@@ -34,20 +34,46 @@ jobs:
           chmod +x gradlew
           if [ "${{ inputs.flavor }}" = "lite" ]; then TASK=assembleLiteRelease; else TASK=assembleFullRelease; fi
           ./gradlew $TASK -x lint
-      - name: Sign with debug key and rename
+      - name: Sign (fixed key if secrets set, else debug) and rename
+        env:
+          SIGNING_KEYSTORE_BASE64: ${{ secrets.SIGNING_KEYSTORE_BASE64 }}
+          SIGNING_STORE_PASSWORD: ${{ secrets.SIGNING_STORE_PASSWORD }}
+          SIGNING_KEY_ALIAS: ${{ secrets.SIGNING_KEY_ALIAS }}
+          SIGNING_KEY_PASSWORD: ${{ secrets.SIGNING_KEY_PASSWORD }}
+          SIGNING_PK8_BASE64: ${{ secrets.SIGNING_PK8_BASE64 }}
+          SIGNING_PEM_BASE64: ${{ secrets.SIGNING_PEM_BASE64 }}
         run: |
           APK=$(find src/app/build/outputs/apk -name '*.apk' | head -1)
           echo "built: $APK"
           BT=$(ls -d $ANDROID_HOME/build-tools/* | sort -V | tail -1)
-          if ! $BT/apksigner verify "$APK" 2>/dev/null; then
+          $BT/zipalign -f 4 "$APK" /tmp/aligned.apk
+          if [ -n "$SIGNING_KEYSTORE_BASE64" ]; then
+            echo "$SIGNING_KEYSTORE_BASE64" | base64 -d > /tmp/signing.keystore
+            KEYPASS="${SIGNING_KEY_PASSWORD:-$SIGNING_STORE_PASSWORD}"
+            $BT/apksigner sign --ks /tmp/signing.keystore \
+              --ks-pass "pass:$SIGNING_STORE_PASSWORD" \
+              --ks-key-alias "$SIGNING_KEY_ALIAS" \
+              --key-pass "pass:$KEYPASS" \
+              --out /tmp/signed.apk /tmp/aligned.apk
+            rm -f /tmp/signing.keystore
+            echo "signed with fixed keystore"
+          elif [ -n "$SIGNING_PK8_BASE64" ] && [ -n "$SIGNING_PEM_BASE64" ]; then
+            echo "$SIGNING_PK8_BASE64" | base64 -d > /tmp/signing.pk8
+            echo "$SIGNING_PEM_BASE64" | base64 -d > /tmp/signing.pem
+            $BT/apksigner sign --key /tmp/signing.pk8 --cert /tmp/signing.pem \
+              --out /tmp/signed.apk /tmp/aligned.apk
+            rm -f /tmp/signing.pk8 /tmp/signing.pem
+            echo "signed with fixed pk8+pem"
+          else
             keytool -genkeypair -keystore /tmp/debug.keystore -storepass android -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 3650 -dname "CN=Android Debug,O=Android,C=US"
-            $BT/zipalign -f 4 "$APK" /tmp/aligned.apk
             $BT/apksigner sign --ks /tmp/debug.keystore --ks-pass pass:android --key-pass pass:android --out /tmp/signed.apk /tmp/aligned.apk
-            APK=/tmp/signed.apk
+            echo "no signing secrets set, signed with temporary debug key"
           fi
-          $BT/apksigner verify "$APK" && echo SIGN-OK
+          $BT/apksigner verify /tmp/signed.apk && echo SIGN-OK
+          VERSION=$($BT/aapt2 dump badging /tmp/signed.apk | sed -n "s/.*versionName='\([^']*\)'.*/\1/p" | head -1)
+          echo "version: $VERSION"
           mkdir -p out
-          cp "$APK" "out/MP-Manager-${{ inputs.flavor }}-v1.1.5-zh.apk"
+          cp /tmp/signed.apk "out/MP-Manager-${{ inputs.flavor }}-v${VERSION}-zh.apk"
           ls -lh out
       - name: Upload APK
         uses: actions/upload-artifact@v4
