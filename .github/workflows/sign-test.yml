@@ -1,0 +1,27 @@
+name: Sign APK test
+on:
+  workflow_dispatch:
+jobs:
+  sign:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Sign test APK with fixed key
+        env:
+          SIGNING_KEYSTORE_BASE64: ${{ secrets.SIGNING_KEYSTORE_BASE64 }}
+          SIGNING_STORE_PASSWORD: ${{ secrets.SIGNING_STORE_PASSWORD }}
+          SIGNING_KEY_ALIAS: ${{ secrets.SIGNING_KEY_ALIAS }}
+          SIGNING_KEY_PASSWORD: ${{ secrets.SIGNING_KEY_PASSWORD }}
+        run: |
+          echo "$SIGNING_KEYSTORE_BASE64" | base64 -d > /tmp/signing.keystore
+          ls -l /tmp/signing.keystore
+          BT=$(ls -d $ANDROID_HOME/build-tools/* | sort -V | tail -1)
+          KEYPASS="${SIGNING_KEY_PASSWORD:-$SIGNING_STORE_PASSWORD}"
+          $BT/zipalign -f 4 test.apk /tmp/aligned.apk
+          $BT/apksigner sign --ks /tmp/signing.keystore --ks-pass "pass:$SIGNING_STORE_PASSWORD" --ks-key-alias "$SIGNING_KEY_ALIAS" --key-pass "pass:$KEYPASS" --out signed-test.apk /tmp/aligned.apk
+          $BT/apksigner verify --print-certs signed-test.apk | grep -i "SHA-256 digest"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: signed-test
+          path: signed-test.apk
+          compression-level: 0
